@@ -91,10 +91,12 @@ class DirectedEdge(Edge[Vertex]):
 class MultiVertex(Vertex['MultiEdge']):
     edges: list['MultiEdge']
     number_of_original_edges: int
+    number_of_original_vertices: int
 
     def __init__(self, label: int):
         super().__init__(label)
         self.number_of_original_edges = 0
+        self.number_of_original_vertices = 0
 
     def __str__(self) -> str:
         return f"m({self.label}, e:{self.edges})"
@@ -105,6 +107,9 @@ class MultiVertex(Vertex['MultiEdge']):
 
 class MultiEdge(Edge[MultiVertex]):
     neighbours: tuple[MultiVertex, MultiVertex]
+    hole_rate: float
+    total_hole_length: int
+    contraction_size: int
 
     # really needs all member edges, original vertices for hole_rate and original edges for the size
     members: list[VertexEdge]
@@ -114,6 +119,9 @@ class MultiEdge(Edge[MultiVertex]):
     def __init__(self, left: MultiVertex, right: MultiVertex, edge: VertexEdge):
         super().__init__(left, right, EdgeType.EDGE)
         self.evaluation = 0
+        self.hole_rate = -1
+        self.total_hole_length = -1
+        self.contraction_size = -1
         self.members = [edge]
     
     # TODO: this can be computed alongside other function calls and therefore be reduced to O(1)
@@ -128,6 +136,7 @@ class MultiEdge(Edge[MultiVertex]):
 
         vertices = list(map(lambda e: e.vertex_label, vertex_edges))
         if len(vertices) <= 1:
+            self.total_hole_length = 0
             hole_rate = 0
         else:
             # TODO this can be setup and updated alongside other computations to avoid multiple sortings
@@ -143,6 +152,8 @@ class MultiEdge(Edge[MultiVertex]):
                 gap = b - a - 1
                 total_gap_size += gap
             
+            self.total_hole_length = total_gap_size
+            
             hole_rate = total_gap_size / interval_length
 
 
@@ -155,8 +166,10 @@ class MultiEdge(Edge[MultiVertex]):
 
         # TODO len(self.members) should also be scaled to keep some influence of hole_rate and contraction_rate
 
+        self.contraction_size = contraction_size
+
         self.evaluation = 10000*(1-contraction_rate) + len(self.members)*(1-hole_rate)
-        print(f"{len(self.members)}, {1-hole_rate}, {1-contraction_rate} -> {self.evaluation}")
+        #print(f"{len(self.members)}, {1-hole_rate}, {1-contraction_rate} -> {self.evaluation}")
 
     def __str__(self) -> str:
         return f"({self.neighbours[0].label}<->{self.neighbours[1].label}, #={self.number_of_original_edges})"
@@ -169,11 +182,12 @@ class MultiGraph:
     vertices: list[MultiVertex]
     contraction_selection_heap: list[MultiEdge] # TODO
     graph_size: int # currently number of original edges is used as the graph size
+    original_vertex_amount: int
     partition_min_size: int
 
     def __init__(self, graph: list[Vertex], min_cut_distance_percentage: float):
         self.contraction_selection_heap = []
-        self.vertices, self.graph_size = self.transform_to_undirected_edgeonly_multigraph(graph)
+        self.vertices, self.graph_size, self.original_vertex_amount = self.transform_to_undirected_edgeonly_multigraph(graph)
         self.partition_min_size = int(self.graph_size * min_cut_distance_percentage)
 
         # init edge evaluations and contraction selection structure
@@ -185,17 +199,20 @@ class MultiGraph:
                     self.contraction_selection_heap.append(me)
 
 
-    def transform_to_undirected_edgeonly_multigraph(self, g: list[Vertex[DirectedEdge]]) -> tuple[list[MultiVertex], int]:
+    def transform_to_undirected_edgeonly_multigraph(self, g: list[Vertex[DirectedEdge]]) -> tuple[list[MultiVertex], int, int]:
         edge_graph = transform_to_edgeonly_graph(g)
         ml: list[MultiVertex] = []
 
         total_edge_count = 0
+        total_vertex_count = 0
 
         for v in edge_graph:
             mv = MultiVertex(v.label)
 
             in_edges = [e for e in v.edges if v == e.sink]
-            total_edge_count += len([e for e in in_edges if e.type == EdgeType.EDGE])
+            true_edge_count = len([e for e in in_edges if e.type == EdgeType.EDGE])
+            total_edge_count += true_edge_count
+            total_vertex_count += len(in_edges) - true_edge_count
 
             for e in in_edges:
                 mu = find_first_vertex_by_label(ml, e.source.label)
@@ -207,7 +224,7 @@ class MultiGraph:
             
             ml.append(mv)
 
-        return ml, total_edge_count
+        return ml, total_edge_count, total_vertex_count
 
     def find_target_edge(self) -> MultiEdge:
         if not self.contraction_selection_heap:
@@ -219,11 +236,12 @@ class MultiGraph:
     
     def contract_multiedge(self):
         target_edge = self.find_target_edge()
-        print(f"contracting {target_edge}")
+        #print(f"contracting {target_edge}")
         u, v = target_edge.neighbours
 
         new_mv = MultiVertex(min(u.label, v.label))
         new_mv.number_of_original_edges = u.number_of_original_edges + v.number_of_original_edges + target_edge.number_of_original_edges
+        new_mv.number_of_original_vertices = u.number_of_original_vertices + v.number_of_original_vertices + (len(target_edge.members) - target_edge.number_of_original_edges)
 
         for me in u.edges:
             neighbour = me.get_other_side(u)
@@ -260,17 +278,62 @@ class MultiGraph:
         self.vertices.remove(v)
         self.vertices.append(new_mv)
 
-    def transform_to_pseudo_line_graph(self, number_of_cuts: int):
+    def generalised_karger(self, number_of_cuts: int) -> tuple[list[MultiVertex], list[MultiEdge]]:
         while len(self.vertices) > number_of_cuts + 1:
             self.contract_multiedge()
             self.plot("single_contraction")
         
+        partitions = self.vertices
+        cut = self.contraction_selection_heap # todo this heavily relies on the contraction selection structure and implicitly enforces that the structure wasn't edited in the meanwhile
 
+        return partitions, cut
+    
+    def assess_generalised_karger_cut (self, partitions: list[MultiVertex], cut: list[MultiEdge]):
+        total_vertex_amount = self.original_vertex_amount
+        total_edge_amount = self.graph_size
 
-        # TODO cut the pseudo line graph
-        #   should be easy because we want k cuts and have a graph with k vertices
-        pass
+        total_partition_vertices = 0
+        total_partition_edges = 0
+        
+        print(f"|V| = {total_vertex_amount}, |E| = {total_edge_amount}")
+        print(f"#partitions = {len(partitions)}")
+        print(f"sizes of each partition (#original vertices, #original edges): ", end="")
+        for p in partitions:
+            total_partition_vertices += p.number_of_original_vertices
+            total_partition_edges += p.number_of_original_edges
+            print(f"{p.number_of_original_vertices, p.number_of_original_edges} ", end='')
+        print("")
 
+        total_cut_edges = 0
+        total_cut_vertices = 0
+        total_hole_length = 0
+        print(f"metrics for each cut multiedge:")
+        for me in cut:
+            print("====================")
+            num_edges = me.number_of_original_edges
+            num_vertices = len(me.members) - num_edges
+
+            hole_length = me.total_hole_length
+
+            print(f"#edges = {num_edges}")
+            print(f"#vertices = {num_vertices}")
+            print(f"length of holes = {hole_length}")
+
+            total_cut_edges += num_edges
+            total_cut_vertices += num_vertices
+            total_hole_length += hole_length
+
+        print("====================")
+        print("====================")
+        print(f"total #cut edges = {total_cut_edges} ({total_cut_edges / total_edge_amount})")
+        print(f"total #cut vertices = {total_cut_vertices} ({total_cut_vertices / total_vertex_amount})")
+        print(f"total length of holes = {total_hole_length}")
+
+        if total_edge_amount == (total_cut_edges + total_partition_edges) and total_vertex_amount == (total_cut_vertices + total_partition_vertices):
+            print("no edges and vertices lost :)")
+        else:
+            print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            print("lost some vertices or edges :(")
     
     def plot(self, name: str):
         g = graphviz.Graph(name, graph_attr={'rankdir': 'LR'}, format='pdf')
@@ -411,16 +474,16 @@ def print_directed_graph (g: list[Vertex[DirectedEdge]]) -> str:
     s += "]"
     return s
 
-random.seed(2)
+#random.seed(2)
 
 print("Number of nodes: ")
-N = 100#int(input())
+N = 200#int(input())
 print("Number of input nodes: ")
-I = 2#int(input())
+I = 5#int(input())
 print("Number of output nodes: ")
-O= 2#int(input())
+O= 5#int(input())
 print("Number of cuts: ")
-K = 1#int(input())
+K = 2#int(input())
 print("Minimal distance percentage between cuts: ")
 D = 1/(K + 1) * 0.9#int(input())
 
@@ -429,8 +492,9 @@ print(g)
 plot_graph(g)
 mg = MultiGraph(g, D)
 mg.plot("initial_multigraph")
-mg.transform_to_pseudo_line_graph(K)
+partitions, cut = mg.generalised_karger(K)
 mg.plot("single_contraction")
+mg.assess_generalised_karger_cut(partitions, cut)
 
 ####################
 # some design decisions
